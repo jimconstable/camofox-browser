@@ -91,6 +91,12 @@ messages. The shim is harmless on 1.58.1, and the full browser suites pass on it
    persistence shutdown checkpoint never ran. With `exec` the stop finishes in about 1 s
    with exit 0, and a live session's state is saved (`reason: shutdown`).
 5. This record and `docs/non-root-data-migration.md`.
+6. **fix(ci): run `popupSelfClose` in the browser-backed lane.** This test is new in v1.19.0
+   and starts a real server through `tests/helpers/startServer.js`. Upstream's verify job
+   downloads Camoufox. The fork's verify job does not (`CAMOFOX_SKIP_DOWNLOAD`), so the test
+   failed there on the first PR run with a 500 on tab create. It now runs with the other
+   seven `startServer` files in `browser-tests`, which keeps the fork's rule that the
+   excluded files are exactly those that call `startServer`.
 
 ## Fork behaviour retained
 
