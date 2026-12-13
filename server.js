@@ -522,6 +522,11 @@ app.post('/sessions/:userId/cookies', express.json({ limit: '512kb' }), async (r
 app.get('/sessions/:userId/storage_state', authMiddleware(), (req, res) => createStorageStateExportHandler({
   sessions,
   normalizeUserId,
+  // Honour the persistence plugin's opt-in (e.g. { indexedDB: true }). This core
+  // route shadows the VNC plugin's handler, and the export event it emits
+  // overwrites the persisted checkpoint, so it must request the same state.
+  // Resolved per request: plugins register after this route is declared.
+  getStorageStateOptions: () => pluginCtx.persistenceStorageStateOptions,
   events: pluginEvents,
   log,
 })(req, res));
@@ -612,8 +617,9 @@ app.post('/sessions/:userId/local-storage', authMiddleware(), express.json({ lim
     const session = await getSession(req.params.userId);
     for (const item of origins) {
       const lease = acquirePageLease(session);
-      const page = setLeasedPage(lease, await session.context.newPage());
+      let page = null;
       try {
+        page = setLeasedPage(lease, await session.context.newPage());
         await page.goto(item.origin, { waitUntil: 'domcontentloaded', timeout: 30_000 });
         if (new URL(page.url()).origin !== item.origin) {
           return res.status(400).json({ error: 'Local-storage origin redirected outside its declared origin' });
