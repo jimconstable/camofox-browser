@@ -28,6 +28,8 @@ describe('published image Dockerfile packaging', () => {
       expect(df).toMatch(/^ENV HOME=\/home\/camofox$/m);
       expect(df).toMatch(/useradd -u 1000 -g 0 /);
       expect(df).not.toMatch(/\/root\/\.cache\/camoufox/);
+      // node replaces the shell so docker stop's SIGTERM reaches gracefulShutdown().
+      expect(df).toMatch(/^CMD \["sh", "-c", "exec node [^"]*server\.js"\]$/m);
     }
     // The last USER before CMD is the non-root runtime user.
     const beforeCmd = published.slice(0, published.indexOf('CMD ['));

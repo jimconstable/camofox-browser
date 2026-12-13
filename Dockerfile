@@ -178,7 +178,10 @@ RUN userdel -r node 2>/dev/null || true \
 
 USER 1000
 
-CMD ["sh", "-c", "node --max-old-space-size=${MAX_OLD_SPACE_SIZE:-128} server.js"]
+# exec: node must be PID 1 to receive docker stop's SIGTERM. Under a plain
+# `sh -c` the shell swallows it, gracefulShutdown() (and the persistence
+# plugin's shutdown checkpoint) never runs, and the container is SIGKILLed.
+CMD ["sh", "-c", "exec node --max-old-space-size=${MAX_OLD_SPACE_SIZE:-128} server.js"]
 
 # Optional: rebuild plugin deps after adding third-party plugins
 # Usage: docker build --target with-plugins -t camofox-browser .
