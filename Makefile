@@ -2,7 +2,7 @@
 # Dockerfile.ci: these are passed as --build-arg and therefore override them, so
 # a stale value here silently bakes a browser that camoufox-js was not pinned to.
 VERSION  ?= 152.0.4
-RELEASE  ?= beta.28
+RELEASE  ?= beta.30
 
 # yt-dlp is no longer pre-fetched into dist/. It is installed inside the build by
 # plugins/youtube/post-install.sh, pinned to a named release and verified against

@@ -11,7 +11,7 @@ FROM node:22-trixie-slim@sha256:7b8a0c89c54499bee567618f96578e1a12a800f062fbdbfd
 # Pinned Camoufox version for reproducible builds
 # Update these when upgrading Camoufox
 ARG CAMOUFOX_VERSION=152.0.4
-ARG CAMOUFOX_RELEASE=beta.28
+ARG CAMOUFOX_RELEASE=beta.30
 ARG TARGETARCH
 
 # yt-dlp is pinned to a named upstream release (never "latest") and installed by
@@ -60,7 +60,27 @@ RUN apt-get update && apt-get install -y \
     python3-minimal \
     && rm -rf /var/lib/apt/lists/*
 
-# Pre-bake Camoufox browser binary into image (downloaded at build time)
+# Pre-bake Camoufox browser binary into image (downloaded at build time).
+#
+# The browser is baked to a FIXED, non-home cache path. Two independent
+# resolvers must agree on that path, so both env vars below are set:
+#
+#  1. XDG_CACHE_HOME -- used by our own code: lib/config.js camoufoxCacheDir()
+#     and postinstall.js resolve `(XDG_CACHE_HOME || $HOME/.cache) + '/camoufox'`,
+#     so the build-time download/verify and the external-executable path land on
+#     ${XDG_CACHE_HOME}/camoufox.
+#
+#  2. CAMOUFOX_INSTALL_DIR -- used by the camoufox-js library that actually
+#     LAUNCHES the browser at runtime. That library IGNORES XDG_CACHE_HOME; left
+#     to itself it resolves os.homedir()+'/.cache/camoufox', which is exactly the
+#     bug: under a non-root / arbitrary UID os.homedir() is no longer /root, the
+#     baked binary isn't found, and it re-downloads 1.3 GB at runtime and fails.
+#     camoufox-js honors CAMOUFOX_INSTALL_DIR as an explicit override (intended
+#     for baking into an image layer), so pinning it to the baked path makes the
+#     browser discoverable regardless of home directory or UID.
+ENV XDG_CACHE_HOME=/opt/camoufox-cache
+ENV CAMOUFOX_INSTALL_DIR=/opt/camoufox-cache/camoufox
+
 # Note: unzip returns exit code 1 for warnings (Unicode filenames), so we use || true and verify
 # -f so a 404 fails here instead of writing "Not Found" into the .zip: without it the
 # build dies three commands later on "unzip: cannot find zipfile directory", which
@@ -71,13 +91,13 @@ RUN case "${TARGETARCH}" in \
       arm64) CAMOUFOX_ARCH="arm64" ;; \
       *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
-    && mkdir -p /root/.cache/camoufox \
+    && mkdir -p ${XDG_CACHE_HOME}/camoufox \
     && curl -fL -o /tmp/camoufox.zip "https://github.com/daijro/camoufox/releases/download/v${CAMOUFOX_VERSION}-${CAMOUFOX_RELEASE}/camoufox-${CAMOUFOX_VERSION}-${CAMOUFOX_RELEASE}-lin.${CAMOUFOX_ARCH}.zip" \
-    && (unzip -q /tmp/camoufox.zip -d /root/.cache/camoufox || true) \
+    && (unzip -q /tmp/camoufox.zip -d ${XDG_CACHE_HOME}/camoufox || true) \
     && rm /tmp/camoufox.zip \
-    && chmod -R 755 /root/.cache/camoufox \
-    && echo "{\"version\":\"${CAMOUFOX_VERSION}\",\"release\":\"${CAMOUFOX_RELEASE}\"}" > /root/.cache/camoufox/version.json \
-    && test -f /root/.cache/camoufox/camoufox-bin && echo "Camoufox installed successfully"
+    && echo "{\"version\":\"${CAMOUFOX_VERSION}\",\"release\":\"${CAMOUFOX_RELEASE}\"}" > ${XDG_CACHE_HOME}/camoufox/version.json \
+    && chmod -R a+rX ${XDG_CACHE_HOME} \
+    && test -f ${XDG_CACHE_HOME}/camoufox/camoufox-bin && echo "Camoufox installed successfully"
 
 # yt-dlp is installed and verified by the enabled YouTube plugin hook below.
 
@@ -132,12 +152,48 @@ LABEL org.opencontainers.image.source=$IMAGE_SOURCE \
       org.opencontainers.image.revision=$IMAGE_REVISION \
       org.opencontainers.image.version=$IMAGE_VERSION
 
-CMD ["sh", "-c", "node --max-old-space-size=${MAX_OLD_SPACE_SIZE:-128} server.js"]
+# ---- Non-root / arbitrary-UID runtime (OpenShift-compatible) ----
+# By default the image runs as uid 1000 ("camofox") whose PRIMARY group is 0
+# (root group). Every path the app reads or writes is group-0 owned and
+# group-writable, so an ARBITRARY runtime UID also works as long as it runs with
+# GID 0 -- which is exactly OpenShift's contract (unknown high UID, always GID 0).
+#
+# HOME is pinned to a real, group-0-writable directory. os.homedir() returns
+# $HOME when set, so even an arbitrary UID with no /etc/passwd entry (which would
+# otherwise make os.homedir() return '/') resolves to /home/camofox, and the
+# writable runtime dirs (lib/config.js: $HOME/.camofox/{cookies,uploads,profiles,
+# traces}) land somewhere writable. XDG_CACHE_HOME (set above) keeps the baked,
+# read-only browser binary discoverable no matter the home dir.
+ENV HOME=/home/camofox
+# The node base image ships a "node" user at uid 1000; remove it so we can claim
+# uid 1000 for the camofox runtime user (primary group 0).
+RUN userdel -r node 2>/dev/null || true \
+    && useradd -u 1000 -g 0 -m -d /home/camofox -s /usr/sbin/nologin camofox \
+    && mkdir -p /home/camofox/.camofox/cookies \
+               /home/camofox/.camofox/uploads \
+               /home/camofox/.camofox/profiles \
+               /home/camofox/.camofox/traces \
+    && chgrp -R 0 /home/camofox /app \
+    && chmod -R g=u /home/camofox /app
+
+USER 1000
+
+# exec: node must be PID 1 to receive docker stop's SIGTERM. Under a plain
+# `sh -c` the shell swallows it, gracefulShutdown() (and the persistence
+# plugin's shutdown checkpoint) never runs, and the container is SIGKILLed.
+CMD ["sh", "-c", "exec node --max-old-space-size=${MAX_OLD_SPACE_SIZE:-128} server.js"]
 
 # Optional: rebuild plugin deps after adding third-party plugins
 # Usage: docker build --target with-plugins -t camofox-browser .
 FROM camofox-browser AS with-plugins
+# install-plugin-deps.sh installs apt packages and runs post-install hooks, which
+# need root. The base stage ends as USER 1000, so switch back to root for the
+# install, re-apply group-0 ownership/perms to any newly copied plugin files, then
+# drop back to the non-root default so the final image still runs unprivileged.
+USER root
 COPY plugins/ ./plugins/
 COPY camofox.config.json ./
 COPY scripts/install-plugin-deps.sh /tmp/install-plugin-deps.sh
-RUN /tmp/install-plugin-deps.sh && rm /tmp/install-plugin-deps.sh
+RUN /tmp/install-plugin-deps.sh && rm /tmp/install-plugin-deps.sh \
+    && chgrp -R 0 /app && chmod -R g=u /app
+USER 1000
