@@ -148,7 +148,9 @@ describe('health probe vs intentional browser shutdown', () => {
 
   test('server.js pins the probed instance and aborts when it is gone', () => {
     expect(SERVER_SRC).toContain('const probeBrowser = browser;');
-    expect(SERVER_SRC).toContain('testContext = await probeBrowser.newContext(');
+    // v1.19.0 moved the probe into lib/health-probe.js (one reused context);
+    // the pin must still be taken immediately before that probe runs.
+    expect(SERVER_SRC).toMatch(/const probeBrowser = browser;\s*try \{\s*await healthProbe\.probe\(\);/);
     expect(SERVER_SRC).toMatch(/if \(browser !== probeBrowser \|\| healthState\.isRecovering\) \{[\s\S]{0,200}?return;/);
     // The abort must precede the restart call in the same catch block.
     const catchBlock = SERVER_SRC.slice(

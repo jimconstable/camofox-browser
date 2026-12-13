@@ -22,7 +22,7 @@
     Camoufox version (default: 152.0.4; must track the Dockerfile ARG).
 
 .PARAMETER CamoufoxRelease
-    Camoufox release channel (default: beta.28; must track the Dockerfile ARG).
+    Camoufox release channel (default: beta.30; must track the Dockerfile ARG).
 
 .PARAMETER ContainerName
     Docker container name (default: camofox-browser).
@@ -44,7 +44,7 @@ param(
     [string]$Arch = 'x86_64',
 
     [string]$CamoufoxVersion = '152.0.4',
-    [string]$CamoufoxRelease = 'beta.28',
+    [string]$CamoufoxRelease = 'beta.30',
     [string]$ContainerName = 'camofox-browser',
     [int]$HostPort = 9377
 )
