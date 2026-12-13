@@ -98,6 +98,14 @@ messages. The shim is harmless on 1.58.1, and the full browser suites pass on it
    seven `startServer` files in `browser-tests`, which keeps the fork's rule that the
    excluded files are exactly those that call `startServer`.
 
+## Review round 1 resolutions
+
+| Finding | Resolution |
+| --- | --- |
+| P1 `server.js` core `GET /sessions/:userId/storage_state` shadows the VNC handler and drops the persistence plugin's IndexedDB opt-in, so the awaited export event overwrote a complete checkpoint | `d41aff7`: the route passes `getStorageStateOptions: () => pluginCtx.persistenceStorageStateOptions`, read per request. `tests/unit/coreStorageRoutes.test.js` runs the exact route source with the real export handler and persistence plugin: the IndexedDB checkpoint is kept, and the default export is unchanged |
+| P2 `server.js` local-storage import awaited `newPage()` before its `try`, so a rejection leaked the active page lease | `d41aff7`: page creation is inside the `try`. The `finally` always closes the page (if any) and releases the lease. Covered for rejection (500, lease released) and success |
+| P2 runbook: inspect output (env secrets) written before the backup dir was private; verification did not check the real exit code or restart the replacement | `docs/non-root-data-migration.md`: step 1 creates `$BACKUP_DIR` mode 700 under `umask 077` before writing the inspect file mode 600. Step 8 checks `State.ExitCode`/`OOMKilled` and the `reason: shutdown` checkpoint log after the test stop, then `docker start` and repeats health, logged-in profile and `EACCES` checks before traffic resumes. Not executed |
+
 ## Fork behaviour retained
 
 | Area | Status |

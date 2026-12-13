@@ -45,10 +45,21 @@ BACKUP_DIR=/home/jim/backups/camofox         # outside any build context
 NEW_IMAGE=ghcr.io/jimconstable/camofox-browser@sha256:<published v1.19.0 digest>
 ```
 
-1. **Record the current deployment** to recreate it exactly. Record the image digest,
-   environment variable names, port bindings (currently `192.168.43.53` ports 9377, 6080
-   and 5901→5900), restart policy and binds:
-   `docker inspect "$OLD_CONTAINER" > "$BACKUP_DIR/camofox-1.18.1-inspect.json"` (file mode 600; it contains env values).
+Run every step in this one shell. `umask 077` keeps the files it writes private.
+
+1. **Prepare a private backup directory, then record the current deployment** to recreate it
+   exactly: image digest, environment variables, port bindings (currently `192.168.43.53`
+   ports 9377, 6080 and 5901→5900), restart policy and binds. The inspect output contains
+   env values such as API keys, so the directory and file must be private **before** it is
+   written:
+   ```sh
+   umask 077
+   mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
+   ( umask 077; docker inspect "$OLD_CONTAINER" > "$BACKUP_DIR/camofox-1.18.1-inspect.json" )
+   chmod 600 "$BACKUP_DIR/camofox-1.18.1-inspect.json"
+   stat -c '%a %U %n' "$BACKUP_DIR" "$BACKUP_DIR/camofox-1.18.1-inspect.json"   # expect 700 and 600
+   ```
+   Any env file you derive from it for step 7 belongs in `$BACKUP_DIR` with mode 600 as well.
 2. **Pull** `docker pull "$NEW_IMAGE"`.
 3. **Drain.** Stop agent traffic. v1.18.x ignores SIGTERM (its `sh -c` CMD does not forward it),
    so a stop does **not** checkpoint live sessions. Persist each active user first with
@@ -56,9 +67,9 @@ NEW_IMAGE=ghcr.io/jimconstable/camofox-browser@sha256:<published v1.19.0 digest>
    `DELETE /sessions/<userId>/storage_state`; that erases saved state.
 4. **Stop the old container. Do not remove it.**
    `docker stop -t 30 "$OLD_CONTAINER" && docker rename "$OLD_CONTAINER" "${OLD_CONTAINER}-1.18.1"`
-5. **Back up** the old directory. It is root-owned, so archive it from a throwaway container:
+5. **Back up** the old directory into the private `$BACKUP_DIR` from step 1. It is root-owned,
+   so archive it from a throwaway container:
    ```sh
-   mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
    docker run --rm --network none --user 0:0 -v "$OLD_DIR:/src:ro" -v "$BACKUP_DIR:/backup" \
      --entrypoint tar "$NEW_IMAGE" -C /src -czf /backup/camofox-data-1.18.1.tgz .
    docker run --rm --network none --user 0:0 -v "$BACKUP_DIR:/backup:ro" \
@@ -83,13 +94,26 @@ NEW_IMAGE=ghcr.io/jimconstable/camofox-browser@sha256:<published v1.19.0 digest>
    ```
    Keep the existing network exposure and auth variables (`CAMOFOX_API_KEY`, `VNC_*`, ...)
    unchanged.
-8. **Verify:**
+8. **Verify** before resuming agent traffic:
    - `docker exec "$OLD_CONTAINER" id` shows `uid=1000(camofox) gid=0(root)`.
    - `/health` reports ok.
    - A known logged-in profile opens still logged in. Check through noVNC or a snapshot of a
      page that shows the login.
    - `docker logs "$OLD_CONTAINER" 2>&1 | grep -c EACCES` is `0`.
-   - A test stop is graceful: `docker stop` exits `0` with `storage state persisted ... reason: shutdown` in the logs.
+   - **Graceful stop, then restart.** A successful `docker stop` command does not prove a
+     graceful exit: it also succeeds after the timeout SIGKILLs the container (exit 137).
+     Check the container's own exit state and the shutdown checkpoint, then start it again:
+     ```sh
+     SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+     docker stop -t 60 "$OLD_CONTAINER"
+     docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$OLD_CONTAINER"   # must be: 0 false
+     docker logs --since "$SINCE" "$OLD_CONTAINER" 2>&1 | grep -c '"msg":"storage state persisted".*"reason":"shutdown"'   # must be >= 1 if any session was open
+     docker start "$OLD_CONTAINER"
+     ```
+     A non-zero exit code or a missing shutdown checkpoint (with a session open) is a failed
+     cutover: go to **Rollback**.
+   - After the restart, repeat the `/health`, logged-in profile and `EACCES` checks above.
+     Resume agent traffic only once they pass.
 
 ## Rollback
 
